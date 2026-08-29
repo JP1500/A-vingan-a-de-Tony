@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <title>A Vingança de Tony</title>
+    <style>
+        body { margin: 0; background: #000; display: flex; justify-content: center; align-items: center; height: 100vh; overflow: hidden; font-family: 'Courier New', monospace; color: white; }
+        #game-container { position: relative; }
+        canvas { background: #2b1d1d; border: 8px solid #4d3a3a; box-shadow: 0 0 50px rgba(0,0,0,1); image-rendering: pixelated; }
+        
+        /* Scanlines */
+        #game-container::after { content: " "; position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.1) 50%), linear-gradient(90deg, rgba(255, 0, 0, 0.03), rgba(0, 255, 0, 0.01), rgba(0, 0, 255, 0.03)); background-size: 100% 3px, 3px 100%; pointer-events: none; }
+
+        #ui { position: absolute; top: 20px; left: 20px; pointer-events: none; text-shadow: 2px 2px #000; z-index: 10; }
+        
+        /* Notificação de Item */
+        #item-notifier { 
+            position: absolute; top: 40%; left: 50%; transform: translate(-50%, -50%);
+            text-align: center; pointer-events: none; z-index: 200; display: none;
+            text-shadow: 0 0 15px #ffd700, 3px 3px 0 #000;
+        }
+        #item-notifier h2 { font-size: 40px; margin: 0; color: #ffd700; }
+        #item-notifier p { font-size: 20px; margin: 0; color: #fff; }
+
+        .screen { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: center; background: rgba(0,0,0,0.85); z-index: 100; text-align: center; display: none; }
+        .screen button { padding: 10px 20px; font-family: inherit; cursor: pointer; background: #e60000; color: white; border: none; font-size: 20px; margin-top: 20px;}
+
+        .boss-bar-container { position: absolute; bottom: 30px; left: 50%; transform: translateX(-50%); width: 600px; display: none; text-align: center; }
+        #boss-hp-bg { width: 100%; height: 15px; border: 2px solid #fff; background: #000; }
+        #boss-hp { height: 100%; background: #ff0000; width: 100%; transition: width 0.3s; }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <!-- UI de Status -->
+    <div id="ui">
+        <div id="hearts" style="color: #ff4d4d; font-size: 24px;">❤❤❤</div>
+        <div style="color: #ffd700;">MOEDAS: <span id="coins">0</span></div>
+        <div style="font-size: 14px; margin-top: 5px;">DANO: <span id="dmg">3</span></div>
+    </div>
+
+    <!-- Notificador de Item -->
+    <div id="item-notifier">
+        <h2 id="item-name">NOME DO ITEM</h2>
+        <p id="item-desc">DESCRIÇÃO DO EFEITO</p>
+    </div>
+
+    <!-- Telas -->
+    <div id="screen-start" class="screen" style="display: flex;">
+        <h1>A VINGANÇA DE TONY</h1>
+        <p>WASD: Mover | SETAS: Atirar</p>
+        <button onclick="startGame()">INICIAR CAÇA</button>
+    </div>
+
+    <div id="screen-over" class="screen">
+        <h1 style="color: #ff0000;">GAME OVER</h1>
+        <button onclick="location.reload()">RECOMEÇAR</button>
+    </div>
+
+    <div id="screen-win" class="screen">
+        <h1 style="color: #ffd700;">VITÓRIA!</h1>
+        <p>Você derrotou Tony, o tigre bombado.</p>
+        <button onclick="location.reload()">JOGAR DE NOVO</button>
+    </div>
+
+    <div class="boss-bar-container" id="boss-ui">
+        <div style="font-size: 14px; margin-bottom: 5px;">TONY, O TIGRE BOMBADO</div>
+        <div id="boss-hp-bg"><div id="boss-hp"></div></div>
+    </div>
+
+    <canvas id="game"></canvas>
+</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+canvas.width = 800; canvas.height = 600;
+
+const imgTony = new Image();
+imgTony.src = 'Tony.png'; 
+
+let keysPressed = {};
+let tears = [], enemies = [], items = [], map = {};
+let currentCoords = { x: 0, y: 0 };
+let isRunning = false;
+let itemTimeout;
+
+let player = {
+    x: 400, y: 300, size: 25,
+    hp: 6, maxHp: 6, damage: 3, speed: 4, 
+    range: 350, coins: 0, fireRate: 400, lastShot: 0
+};
+
+// Dicionário de ITENS e EFEITOS
+const itemData = {
+    'apple': { name: 'MAÇÃ SUCULENTA', desc: 'DANO AUMENTOU!', color: '#ff4d4d' },
+    'banana': { name: 'BANANA ENERGY', desc: 'ALCANCE DOS TIROS AUMENTOU!', color: '#ffd700' },
+    'mosquito': { name: 'MOSQUITO CHATO', desc: 'VELOCIDADE DE TIRO INSANA!', color: '#4da6ff' },
+    'heart': { name: 'CORAÇÃO EXTRA', desc: 'VIDA RECUPERADA!', color: '#ff4d4d' }
+};
+
+function startGame() {
+    document.getElementById('screen-start').style.display = 'none';
+    isRunning = true;
+    generateMap();
+    enterRoom();
+    update();
+}
+
+function showItemPopup(type) {
+    const data = itemData[type];
+    const notifier = document.getElementById('item-notifier');
+    document.getElementById('item-name').innerText = data.name;
+    document.getElementById('item-name').style.color = data.color;
+    document.getElementById('item-desc').innerText = data.desc;
+    
+    notifier.style.display = 'block';
+    clearTimeout(itemTimeout);
+    itemTimeout = setTimeout(() => { notifier.style.display = 'none'; }, 2000);
+}
+
+function generateMap() {
+    map = {};
+    map["0,0"] = { type: 'start', cleared: true, visited: true };
+    let directions = [[0,1], [0,-1], [1,0], [-1,0]];
+    for(let i=0; i<9; i++) {
+        let keys = Object.keys(map);
+        let [rx, ry] = keys[Math.floor(Math.random()*keys.length)].split(',').map(Number);
+        let dir = directions[Math.floor(Math.random()*4)];
+        map[`${rx+dir[0]},${ry+dir[1]}`] = { type: 'common', cleared: false, visited: false };
+    }
+    let all = Object.keys(map).filter(k => k !== "0,0");
+    map[all.pop()].type = 'boss';
+    map[all.pop()].type = 'treasure';
+    map[all.pop()].type = 'shop';
+}
+
+function enterRoom() {
+    tears = []; enemies = []; items = []; tony = null;
+    document.getElementById('boss-ui').style.display = 'none';
+    let room = map[`${currentCoords.x},${currentCoords.y}`];
+    room.visited = true;
+
+    if (!room.cleared) {
+        if (room.type === 'common') {
+            for(let i=0; i<Math.floor(Math.random()*3+2); i++) 
+                enemies.push({ x: Math.random()*600+100, y: Math.random()*400+100, hp: 8, speed: 1.3 });
+        } else if (room.type === 'treasure') {
+            spawnItem(400, 300, 0);
+        } else if (room.type === 'shop') {
+            spawnItem(300, 300, 5); spawnItem(500, 300, 10);
+        } else if (room.type === 'boss') {
+            tony = { x: 340, y: 150, hp: 120, maxHp: 120, size: 240, timer: 0 };
+            document.getElementById('boss-ui').style.display = 'block';
+        }
+    }
+}
+
+function spawnItem(x, y, price) {
+    const pool = ['apple', 'banana', 'mosquito', 'heart'];
+    items.push({ x, y, type: pool[Math.floor(Math.random()*pool.length)], price });
+}
+
+function update() {
+    if(!isRunning) return;
+    if(keysPressed['KeyW']) player.y -= player.speed;
+    if(keysPressed['KeyS']) player.y += player.speed;
+    if(keysPressed['KeyA']) player.x -= player.speed;
+    if(keysPressed['KeyD']) player.x += player.speed;
+
+    if(keysPressed['ArrowUp']) shoot(0, -1);
+    if(keysPressed['ArrowDown']) shoot(0, 1);
+    if(keysPressed['ArrowLeft']) shoot(-1, 0);
+    if(keysPressed['ArrowRight']) shoot(1, 0);
+
+    let room = map[`${currentCoords.x},${currentCoords.y}`];
+    if (enemies.length === 0 && !tony) room.cleared = true;
+
+    if (room.cleared) {
+        if (player.x < -15 && map[`${currentCoords.x-1},${currentCoords.y}`]) { currentCoords.x--; player.x = 750; enterRoom(); }
+        if (player.x > 785 && map[`${currentCoords.x+1},${currentCoords.y}`]) { currentCoords.x++; player.x = 30; enterRoom(); }
+        if (player.y < -15 && map[`${currentCoords.x},${currentCoords.y-1}`]) { currentCoords.y--; player.y = 550; enterRoom(); }
+        if (player.y > 585 && map[`${currentCoords.x},${currentCoords.y+1}`]) { currentCoords.y++; player.y = 30; enterRoom(); }
+    }
+    
+    player.x = Math.max(room.cleared ? -20 : 20, Math.min(room.cleared ? 790 : 750, player.x));
+    player.y = Math.max(room.cleared ? -20 : 20, Math.min(room.cleared ? 590 : 550, player.y));
+
+    updateEntities();
+    draw();
+    requestAnimationFrame(update);
+}
+
+function shoot(dx, dy) {
+    let now = Date.now();
+    if (now - player.lastShot > player.fireRate) {
+        tears.push({ x: player.x+12, y: player.y+12, vx: dx*8, vy: dy*8, d: 0 });
+        player.lastShot = now;
+    }
+}
+
+function updateEntities() {
+    tears.forEach((t, ti) => {
+        t.x += t.vx; t.y += t.vy; t.d += 8;
+        if (t.d > player.range) tears.splice(ti, 1);
+        if (tony && t.x > tony.x && t.x < tony.x+tony.size && t.y > tony.y && t.y < tony.y+tony.size) {
+            tony.hp -= player.damage; tears.splice(ti, 1);
+            document.getElementById('boss-hp').style.width = (tony.hp/tony.maxHp)*100 + "%";
+            if(tony.hp <= 0) { tony = null; isRunning = false; document.getElementById('screen-win').style.display = 'flex'; }
+        }
+        enemies.forEach((en, ei) => {
+            if(!en.isBullet && Math.hypot(t.x-en.x, t.y-en.y) < 20) {
+                en.hp -= player.damage; tears.splice(ti, 1);
+                if(en.hp <= 0) { enemies.splice(ei, 1); player.coins += 1; updateUI(); }
+            }
+        });
+    });
+
+    enemies.forEach((en, ei) => {
+        if(en.isBullet) { en.x += en.vx; en.y += en.vy; }
+        else {
+            let dx = player.x-en.x, dy = player.y-en.y;
+            let dist = Math.hypot(dx, dy);
+            en.x += (dx/dist)*en.speed; en.y += (dy/dist)*en.speed;
+        }
+        if(Math.hypot(player.x-en.x, player.y-en.y) < 20) {
+            player.hp--; updateUI(); enemies.splice(ei, 1);
+            if(player.hp <= 0) { isRunning = false; document.getElementById('screen-over').style.display = 'flex'; }
+        }
+    });
+
+    if(tony) {
+        tony.timer++;
+        if(tony.timer % 60 === 0) {
+            let angle = Math.atan2(player.y - (tony.y+60), player.x - (tony.x+60));
+            for(let i=-1; i<=1; i++) enemies.push({ x: tony.x+60, y: tony.y+60, vx: Math.cos(angle+i*0.2)*5, vy: Math.sin(angle+i*0.2)*5, isBullet: true, size: 20 });
+        }
+    }
+
+    items.forEach((it, ii) => {
+        if(Math.hypot(player.x-it.x, player.y-it.y) < 30) {
+            if(it.price > player.coins) return;
+            player.coins -= it.price;
+            
+            // Aplica efeito e mostra POPUP
+            showItemPopup(it.type);
+            if(it.type === 'apple') player.damage += 1;
+            if(it.type === 'banana') player.range += 150;
+            if(it.type === 'mosquito') player.fireRate = 180;
+            if(it.type === 'heart') player.hp = Math.min(player.maxHp, player.hp+2);
+            
+            items.splice(ii, 1); updateUI();
+        }
+    });
+}
+
+function updateUI() {
+    let h = ""; for(let i=0; i<Math.ceil(player.hp/2); i++) h += "❤";
+    document.getElementById('hearts').innerText = h;
+    document.getElementById('coins').innerText = player.coins;
+    document.getElementById('dmg').innerText = player.damage;
+}
+
+function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    
+    // Desenha Portas
+    let directions = [{dx:0,dy:-1,x:360,y:0,w:80,h:15}, {dx:0,dy:1,x:360,y:585,w:80,h:15}, {dx:-1,dy:0,x:0,y:260,w:15,h:80}, {dx:1,dy:0,x:785,y:260,w:15,h:80}];
+    directions.forEach(d => {
+        let target = map[`${currentCoords.x+d.dx},${currentCoords.y+d.dy}`];
+        if(target) {
+            ctx.fillStyle = target.type==='boss'?'#f00':target.type==='treasure'?'#ff0':target.type==='shop'?'#f80':'#4d3a3a';
+            ctx.fillRect(d.x, d.y, d.w, d.h);
+        }
+    });
+
+    items.forEach(it => {
+        ctx.fillStyle = it.price > 0 ? "#ff8c00" : "#ffd700";
+        ctx.beginPath(); ctx.arc(it.x, it.y, 12, 0, Math.PI*2); ctx.fill();
+        if(it.price > 0) { ctx.fillStyle="#fff"; ctx.fillText("$"+it.price, it.x-10, it.y-20); }
+    });
+
+    ctx.fillStyle = "#8d5524"; ctx.fillRect(player.x, player.y, player.size, player.size);
+    enemies.forEach(en => {
+        if(en.isBullet) { ctx.fillStyle="red"; ctx.beginPath(); ctx.arc(en.x, en.y, 10, 0, Math.PI*2); ctx.fill(); }
+        else { ctx.font="30px Arial"; ctx.fillText("🐯", en.x-15, en.y+10); }
+    });
+    if(tony) ctx.drawImage(imgTony, tony.x, tony.y, tony.size, tony.size);
+    ctx.fillStyle = "#4da6ff"; tears.forEach(t => { ctx.beginPath(); ctx.arc(t.x, t.y, 5, 0, Math.PI*2); ctx.fill(); });
+
+    // Minimapa
+    ctx.fillStyle="rgba(0,0,0,0.3)"; ctx.fillRect(680, 10, 110, 110);
+    for(let key in map) {
+        if(!map[key].visited) continue;
+        let [rx, ry] = key.split(',').map(Number);
+        ctx.fillStyle = (rx===currentCoords.x && ry===currentCoords.y) ? "#fff" : "#666";
+        ctx.fillRect(730 + rx*15, 60 + ry*15, 12, 12);
+    }
+}
+
+window.addEventListener('keydown', e => keysPressed[e.code] = true);
+window.addEventListener('keyup', e => keysPressed[e.code] = false);
+updateUI();
+</script>
+</body>
+</html>
